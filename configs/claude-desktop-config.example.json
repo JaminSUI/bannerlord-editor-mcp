@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "bannerlord-editor": {
+      "command": "node",
+      "args": [
+        "C:\\path\\to\\bannerlord-editor-mcp\\mcp-server\\dist\\index.js"
+      ],
+      "env": {
+        "BANNERLORD_DIR": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Mount & Blade II Bannerlord",
+        "BANNERLORD_BRIDGE_URL": "http://127.0.0.1:18480"
+      }
+    }
+  }
+}
