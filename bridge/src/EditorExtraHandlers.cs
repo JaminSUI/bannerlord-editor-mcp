@@ -821,24 +821,23 @@ namespace BannerlordEditorBridge
 
                 if (mode == "topdown")
                 {
-                    string res = Utilities.TakeSSFromTop(outputPath);
+                    ComputeTopDownCamera(
+                        scene,
+                        body,
+                        fov,
+                        (float)width / Math.Max(1, height),
+                        camPos,
+                        lookAt,
+                        out Vec3 tdPos,
+                        out Vec3 tdLook,
+                        out MatrixFrame tdFrame
+                    );
                     return new
                     {
                         Scene = scene,
-                        CamFrame = camFrame,
-                        CamPos = camPos,
-                        LookAt = lookAt,
-                        ImmediateResult = new CaptureResult
-                        {
-                            ok = true,
-                            mode = "topdown",
-                            filePath = File.Exists(outputPath) ? outputPath : (res ?? outputPath),
-                            width = width,
-                            height = height,
-                            fileSizeBytes = File.Exists(outputPath) ? new FileInfo(outputPath).Length : 0,
-                            cameraPosition = Vec3Dto.FromVec3(camPos),
-                            lookAt = Vec3Dto.FromVec3(lookAt)
-                        }
+                        CamFrame = tdFrame,
+                        CamPos = tdPos,
+                        LookAt = tdLook
                     };
                 }
 
@@ -850,8 +849,7 @@ namespace BannerlordEditorBridge
                         Scene = scene,
                         CamFrame = camFrame,
                         CamPos = camPos,
-                        LookAt = lookAt,
-                        ImmediateResult = (CaptureResult)null
+                        LookAt = lookAt
                     };
                 }
 
@@ -860,8 +858,7 @@ namespace BannerlordEditorBridge
                     Scene = scene,
                     CamFrame = camFrame,
                     CamPos = camPos,
-                    LookAt = lookAt,
-                    ImmediateResult = (CaptureResult)null
+                    LookAt = lookAt
                 };
             });
 
@@ -870,9 +867,27 @@ namespace BannerlordEditorBridge
                 return BridgeResponse.Fail("No active scene is currently open for screenshot capture.", "NO_ACTIVE_SCENE");
             }
 
-            if (prep.ImmediateResult != null)
+            if (mode == "topdown")
             {
-                return BridgeResponse.Success(prep.ImmediateResult);
+                // Render overhead top-down view via offscreen SceneView (avoids broken/async TakeSSFromTop in v1.4.8)
+                CaptureResult topOffscreen = _captureManager.CaptureOffscreen(
+                    prep.Scene,
+                    prep.CamFrame,
+                    prep.CamPos,
+                    prep.LookAt,
+                    fov,
+                    width,
+                    height,
+                    outputPath,
+                    body.Value<bool?>("postfx") ?? true,
+                    body.Value<int?>("warmupFrames") ?? 45
+                );
+                topOffscreen.mode = "topdown";
+                if (!topOffscreen.ok)
+                {
+                    return BridgeResponse.Fail(topOffscreen.error ?? "Top-down offscreen capture failed.", "CAPTURE_FAILED");
+                }
+                return BridgeResponse.Success(topOffscreen);
             }
 
             if (mode == "viewport")
@@ -1143,6 +1158,91 @@ namespace BannerlordEditorBridge
             if (string.IsNullOrWhiteSpace(pathOrDir)) return null;
             if (pathOrDir.EndsWith(".xscene", StringComparison.OrdinalIgnoreCase)) return pathOrDir;
             return Path.Combine(pathOrDir, "scene.xscene");
+        }
+
+        private static void ComputeTopDownCamera(
+            Scene scene,
+            JObject body,
+            float fovDegrees,
+            float aspect,
+            Vec3 fallbackPos,
+            Vec3 fallbackLookAt,
+            out Vec3 topPos,
+            out Vec3 topLookAt,
+            out MatrixFrame topFrame)
+        {
+            float minX = float.MaxValue, maxX = float.MinValue;
+            float minY = float.MaxValue, maxY = float.MinValue;
+            float sumZ = 0f;
+            int count = 0;
+
+            try
+            {
+                int faceCount = scene.GetNavMeshFaceCount();
+                int step = Math.Max(1, faceCount / 2000);
+                for (int i = 0; i < faceCount; i += step)
+                {
+                    Vec3 c = Vec3.Zero;
+                    scene.GetNavMeshCenterPosition(i, ref c);
+                    if (c.x < minX) minX = c.x;
+                    if (c.x > maxX) maxX = c.x;
+                    if (c.y < minY) minY = c.y;
+                    if (c.y > maxY) maxY = c.y;
+                    sumZ += c.z;
+                    count++;
+                }
+            }
+            catch
+            {
+            }
+
+            float cx, cy, cz, spanX, spanY;
+            if (count > 0 && maxX >= minX && maxY >= minY)
+            {
+                cx = 0.5f * (minX + maxX);
+                cy = 0.5f * (minY + maxY);
+                cz = sumZ / count;
+                spanX = Math.Max(20f, (maxX - minX) * 1.12f);
+                spanY = Math.Max(20f, (maxY - minY) * 1.12f);
+            }
+            else
+            {
+                cx = fallbackLookAt.x;
+                cy = fallbackLookAt.y;
+                cz = fallbackLookAt.z;
+                spanX = 80f;
+                spanY = 80f;
+            }
+
+            if (body["lookAt"] is JObject explicitLook)
+            {
+                Vec3 resolved = ResolvePointWithHeight(scene, explicitLook);
+                cx = resolved.x;
+                cy = resolved.y;
+                cz = resolved.z;
+            }
+
+            float halfTanV = (float)Math.Tan(fovDegrees * Deg2Rad * 0.5f);
+            float halfTanH = Math.Max(0.15f, halfTanV * Math.Max(0.5f, aspect));
+            float altY = (spanY * 0.5f) / Math.Max(0.15f, halfTanV);
+            float altX = (spanX * 0.5f) / halfTanH;
+            float maxSpan = Math.Max(spanX, spanY);
+            float altitude = Math.Max(22f, Math.Min(2500f, Math.Min(Math.Max(altX, altY), Math.Max(34f, maxSpan * 0.95f))));
+
+            if (body["position"] is JObject explicitPos && explicitPos["z"] != null)
+            {
+                float explicitZ = explicitPos.Value<float>("z");
+                if (explicitZ > cz + 5f)
+                {
+                    altitude = explicitZ - cz;
+                }
+            }
+
+            // Offset Y by 1% of altitude (~89.4 deg pitch) to avoid collinear Cross(forward, Vec3.Up)==0 NaN in RGL C++ shadow cascades
+            float tiltOffset = Math.Max(0.5f, altitude * 0.015f);
+            topLookAt = new Vec3(cx, cy, cz, -1f);
+            topPos = new Vec3(cx, cy - tiltOffset, cz + altitude, -1f);
+            topFrame = CameraLookingAt(topPos, topLookAt);
         }
 
         private static void EnsurePngFormatOnDisk(string filePath)
