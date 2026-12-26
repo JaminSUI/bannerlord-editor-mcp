@@ -15,7 +15,7 @@ namespace BannerlordEditorBridge
     /// <summary>
     /// Opens a scene the way a person does: triggers the editor's own "Open Other Scene" menu action (queued, so it runs
     /// from the Qt event loop and not inside OnApplicationTick), then fills the file dialog. Loading a scene from
-    /// OnApplicationTick (Scene.Read or MBTestRun.OpenScene) crashes TaleWorlds.Native.dll in v1.5.7.
+    /// OnApplicationTick (Scene.Read or MBTestRun.OpenScene) crashes TaleWorlds.Native.dll in Modding Kit builds (v1.4.8 / v1.5.x).
     /// </summary>
     public sealed class EditorSceneOpener
     {

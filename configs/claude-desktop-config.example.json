@@ -7,7 +7,8 @@
       ],
       "env": {
         "BANNERLORD_DIR": "C:\\Program Files (x86)\\Steam\\steamapps\\common\\Mount & Blade II Bannerlord",
-        "BANNERLORD_BRIDGE_URL": "http://127.0.0.1:18480"
+        "BANNERLORD_BRIDGE_URL": "http://127.0.0.1:18480",
+        "EDITOR_MCP_MODE": "lean"
       }
     }
   }

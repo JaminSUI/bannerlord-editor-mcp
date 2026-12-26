@@ -1,0 +1,71 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net472</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+    <Platforms>x64</Platforms>
+    <LangVersion>7.3</LangVersion>
+    <AssemblyName>BannerlordEditorBridge</AssemblyName>
+    <RootNamespace>BannerlordEditorBridge</RootNamespace>
+    <Deterministic>true</Deterministic>
+    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
+    <DebugType>none</DebugType>
+    <DebugSymbols>false</DebugSymbols>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <AppendRuntimeIdentifierToOutputPath>false</AppendRuntimeIdentifierToOutputPath>
+    <CopyLocalLockFileAssemblies>false</CopyLocalLockFileAssemblies>
+    <GenerateDependencyFile>false</GenerateDependencyFile>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+    <AutomaticallyUseReferenceAssemblyPackages>false</AutomaticallyUseReferenceAssemblyPackages>
+
+    <!-- Zero-NuGet fallback when .NET Framework 4.7.2 Targeting Pack is not installed -->
+    <FrameworkPathOverride Condition="!Exists('$(ProgramFiles(x86))\Reference Assemblies\Microsoft\Framework\.NETFramework\v4.7.2\mscorlib.dll') And Exists('$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319\mscorlib.dll')">$(WINDIR)\Microsoft.NET\Framework64\v4.0.30319</FrameworkPathOverride>
+
+    <BannerlordDir Condition="'$(BannerlordDir)' == '' And '$(BANNERLORD_DIR)' != ''">$(BANNERLORD_DIR)</BannerlordDir>
+    <BannerlordDir Condition="'$(BannerlordDir)' == '' And '$(BANNERLORD_GAME_DIR)' != ''">$(BANNERLORD_GAME_DIR)</BannerlordDir>
+    <BannerlordDir Condition="'$(BannerlordDir)' == '' And '$(BannerlordRoot)' != ''">$(BannerlordRoot)</BannerlordDir>
+    <BannerlordEditorBin>$(BannerlordDir)\bin\Win64_Shipping_wEditor</BannerlordEditorBin>
+  </PropertyGroup>
+
+  <Target Name="ValidateBannerlordEditorSdk" BeforeTargets="ResolveReferences">
+    <Error Condition="'$(BannerlordDir)' == ''" Text="BannerlordDir is not set. Pass -p:BannerlordDir=&quot;&lt;path&gt;&quot; or set BANNERLORD_DIR." />
+    <Error Condition="!Exists('$(BannerlordEditorBin)\TaleWorlds.Engine.dll')" Text="Modding Kit assembly not found: $(BannerlordEditorBin)\TaleWorlds.Engine.dll. Ensure Mount &amp; Blade II: Bannerlord Modding Kit (Win64_Shipping_wEditor) is installed." />
+  </Target>
+
+  <ItemGroup>
+    <Compile Include="src\**\*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Reference Include="System.Drawing">
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="netstandard" Condition="'$(FrameworkPathOverride)' != '' And Exists('$(FrameworkPathOverride)\netstandard.dll')">
+      <HintPath>$(FrameworkPathOverride)\netstandard.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="Newtonsoft.Json">
+      <HintPath>$(BannerlordEditorBin)\Newtonsoft.Json.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TaleWorlds.DotNet">
+      <HintPath>$(BannerlordEditorBin)\TaleWorlds.DotNet.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TaleWorlds.Library">
+      <HintPath>$(BannerlordEditorBin)\TaleWorlds.Library.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TaleWorlds.Engine">
+      <HintPath>$(BannerlordEditorBin)\TaleWorlds.Engine.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TaleWorlds.Core">
+      <HintPath>$(BannerlordEditorBin)\TaleWorlds.Core.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="TaleWorlds.MountAndBlade">
+      <HintPath>$(BannerlordEditorBin)\TaleWorlds.MountAndBlade.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+</Project>

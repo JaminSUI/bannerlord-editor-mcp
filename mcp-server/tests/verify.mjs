@@ -223,6 +223,7 @@ async function runTests() {
     args: [serverEntry],
     env: {
       ...process.env,
+      EDITOR_MCP_MODE: "full",
       BANNERLORD_BRIDGE_URL: mock.url,
       BANNERLORD_MCP_BACKUP_DIR: backupDir,
     },
@@ -234,8 +235,8 @@ async function runTests() {
     console.log("1. MCP stdio handshake succeeded");
 
     const { tools } = await client.listTools();
-    console.log(`2. Registered ${tools.length} MCP tools`);
-    assert.ok(tools.length >= 36, `Expected >=36 tools, got ${tools.length}`);
+    console.log(`2. Registered ${tools.length} MCP tools in full mode`);
+    assert.equal(tools.length, 38, `Expected 38 tools in full mode, got ${tools.length}`);
 
     // Status + Open / Save / Reload Scene
     const status = parseToolJson(await client.callTool({ name: "editor_status", arguments: {} }));
@@ -466,7 +467,185 @@ async function runTests() {
       await fbxClient.close();
     }
 
-    console.log("\nALL 10 END-TO-END VERIFICATION SUITES PASSED!");
+    // Suite 11: Verify EDITOR_MCP_MODE (lean default & offline mode)
+    const leanEnv = { ...process.env, BANNERLORD_BRIDGE_URL: mock.url, BANNERLORD_MCP_BACKUP_DIR: backupDir };
+    delete leanEnv.EDITOR_MCP_MODE;
+    const leanClient = new Client({ name: "lean-verify", version: "1.1.0" });
+    await leanClient.connect(new StdioClientTransport({ command: process.execPath, args: [serverEntry], env: leanEnv }));
+    try {
+      const { tools: leanTools } = await leanClient.listTools();
+      const leanNames = new Set(leanTools.map((t) => t.name));
+      assert.equal(leanTools.length, 30, `Expected 30 tools in default lean mode, got ${leanTools.length}`);
+      assert.ok(!leanNames.has("mod_read_xml") && !leanNames.has("mod_write_xml"), "lean mode must exclude mod_read_xml / mod_write_xml");
+      assert.ok(
+        leanNames.has("live_camera_screenshot") &&
+          leanNames.has("live_get_terrain_height") &&
+          leanNames.has("asset_import_fbx") &&
+          leanNames.has("xscene_batch_edit") &&
+          leanNames.has("navmesh_check_path"),
+        "lean mode must retain core live + offline tools"
+      );
+      const leanStatus = parseToolJson(await leanClient.callTool({ name: "editor_status", arguments: {} }));
+      assert.equal(leanStatus.toolMode, "lean");
+    } finally {
+      await leanClient.close();
+    }
+
+    const offlineClient = new Client({ name: "offline-verify", version: "1.1.0" });
+    await offlineClient.connect(
+      new StdioClientTransport({
+        command: process.execPath,
+        args: [serverEntry],
+        env: { ...process.env, EDITOR_MCP_MODE: "offline", BANNERLORD_BRIDGE_URL: mock.url, BANNERLORD_MCP_BACKUP_DIR: backupDir },
+      })
+    );
+    try {
+      const { tools: offTools } = await offlineClient.listTools();
+      const offNames = offTools.map((t) => t.name);
+      assert.equal(offTools.length, 15, `Expected 15 tools in offline mode, got ${offTools.length}`);
+      assert.ok(
+        offNames.every(
+          (n) =>
+            n.startsWith("xscene_") ||
+            n.startsWith("navmesh_") ||
+            ["search_prefabs", "list_modules", "list_scenes", "editor_get_errors"].includes(n)
+        ),
+        `Unexpected tool in offline mode: ${offNames.join(", ")}`
+      );
+      console.log("11. EDITOR_MCP_MODE (lean=30 default, offline=15, full=38) verified");
+    } finally {
+      await offlineClient.close();
+    }
+
+    // Suite 12: Verify v1.4.8 NMG7/NMG8/NMG9 lossless round-trip, FormatProtectionLock & real temp xscene copy
+    const {
+      lz4CompressBlock,
+      lz4DecompressBlock,
+      readNavMeshBin,
+      serializeNavMeshBin,
+      writeNavMeshBin,
+    } = await import("../dist/navmesh/rnm1.js");
+
+    // 12a. FormatProtectionLock blocks overwriting unknown legacy magic
+    const lockedNavPath = path.join(tempRoot, "LegacyScene", "navmesh.bin");
+    fs.mkdirSync(path.dirname(lockedNavPath), { recursive: true });
+    const fakeLegacyRaw = Buffer.from("NMG5\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", "binary");
+    const fakeLegacyComp = lz4CompressBlock(fakeLegacyRaw);
+    const fakeLegacyWrap = Buffer.alloc(48 + fakeLegacyComp.length);
+    fakeLegacyWrap.write("RNM1", 0, "ascii");
+    fakeLegacyWrap.writeUInt32LE(40 + fakeLegacyComp.length, 4);
+    fakeLegacyWrap.writeBigUInt64LE(3n, 8);
+    fakeLegacyWrap.writeBigUInt64LE(BigInt(fakeLegacyRaw.length), 16);
+    fakeLegacyWrap.writeBigUInt64LE(BigInt(40 + fakeLegacyComp.length), 24);
+    fakeLegacyComp.copy(fakeLegacyWrap, 48);
+    fs.writeFileSync(lockedNavPath, fakeLegacyWrap);
+
+    assert.throws(
+      () => readNavMeshBin(lockedNavPath),
+      /FormatProtectionLock/,
+      "Expected FormatProtectionLock on unsupported NMG5 payload"
+    );
+    const sampleValidMesh = readNavMeshBin(path.join(navSceneDir, "navmesh.bin"));
+    assert.throws(
+      () => writeNavMeshBin({ backupDir }, lockedNavPath, sampleValidMesh, { allowFormatUpgrade: true }),
+      /FormatProtectionLock/,
+      "Expected FormatProtectionLock when attempting to overwrite unrecognized NMG5 navmesh.bin"
+    );
+
+    // 12b. Real local Bannerlord v1.4.8 NMG7/NMG8/NMG9 read-only copy round-trip + real xscene copy batch edit
+    if (status.bannerlordDir) {
+      const candidateNavs = [
+        path.join(status.bannerlordDir, "Modules", "SandBox", "SceneObj", "arabian_house_new_a_interior_a_house", "navmesh.bin"),
+        path.join(status.bannerlordDir, "Modules", "SandBox", "SceneObj", "arena_aserai_a", "navmesh.bin"),
+        path.join(status.bannerlordDir, "Modules", "Native", "SceneObj", "mp_compact", "navmesh.bin"),
+      ].filter((p) => fs.existsSync(p));
+
+      for (const srcNav of candidateNavs) {
+        const srcBuf = fs.readFileSync(srcNav);
+        const origRaw = lz4DecompressBlock(srcBuf, 48, Number(srcBuf.readBigUInt64LE(16)));
+        const copyDir = path.join(tempRoot, "RealCopy_" + path.basename(path.dirname(srcNav)));
+        fs.mkdirSync(copyDir, { recursive: true });
+        const copyNav = path.join(copyDir, "navmesh.bin");
+        fs.copyFileSync(srcNav, copyNav);
+
+        const parsed = readNavMeshBin(copyNav);
+        const rebin = serializeNavMeshBin(parsed);
+        const reRaw = lz4DecompressBlock(rebin, 48, Number(rebin.readBigUInt64LE(16)));
+        assert.equal(Buffer.compare(origRaw, reRaw), 0, `Byte-exact uncompressed round-trip failed for ${parsed.magic} (${srcNav})`);
+
+        const insp = parseToolJson(await client.callTool({ name: "navmesh_inspect", arguments: { scenePath: copyDir } }));
+        assert.equal(insp.format, parsed.magic);
+
+        if (parsed.faces.length >= 2) {
+          const v0 = parsed.vertices[parsed.faces[0].verts[0]];
+          const v1 = parsed.vertices[parsed.faces[Math.min(2, parsed.faces.length - 1)].verts[0]];
+          const pathRes = parseToolJson(
+            await client.callTool({
+              name: "navmesh_check_path",
+              arguments: { scenePath: copyDir, source: "file", from: { x: v0.x, y: v0.y }, to: { x: v1.x, y: v1.y } },
+            })
+          );
+          assert.equal(typeof pathRes.reachable, "boolean");
+        }
+
+        // Verify navmesh_mark_area preserves legacy NMG7/NMG8 magic header without upgrading to NMG9
+        if (parsed.magic === "NMG8" && parsed.vertices.length > 0) {
+          const pv = parsed.vertices[0];
+          const markLegacy = parseToolJson(
+            await client.callTool({
+              name: "navmesh_mark_area",
+              arguments: {
+                scenePath: copyDir,
+                walkable: false,
+                unwalkableMode: "set_group",
+                targetFaceGroupId: 99,
+                zones: [{ type: "circle", x: pv.x, y: pv.y, radius: 1.5 }],
+                reloadInEditor: false,
+              },
+            })
+          );
+          assert.equal(markLegacy.saved.format, "NMG8", "Editing NMG8 navmesh.bin must preserve NMG8 header");
+          assert.equal(readNavMeshBin(copyNav).magic, "NMG8");
+        }
+      }
+
+      const realXsceneCandidates = [
+        path.join(status.bannerlordDir, "Modules", "SandBox", "SceneObj", "arena_aserai_a", "scene.xscene"),
+        path.join(status.bannerlordDir, "Modules", "Native", "SceneObj", "mp_compact", "scene.xscene"),
+      ].filter((p) => fs.existsSync(p));
+
+      if (realXsceneCandidates.length > 0) {
+        const realCopyDir = path.join(tempRoot, "RealXsceneCopy");
+        fs.mkdirSync(realCopyDir, { recursive: true });
+        const realCopyXscene = path.join(realCopyDir, "scene.xscene");
+        fs.copyFileSync(realXsceneCandidates[0], realCopyXscene);
+
+        const infoBefore = parseToolJson(await client.callTool({ name: "xscene_get_info", arguments: { scenePath: realCopyXscene } }));
+        const listBefore = parseToolJson(
+          await client.callTool({ name: "xscene_list_entities", arguments: { scenePath: realCopyXscene, limit: 5 } })
+        );
+        assert.ok(listBefore.totalMatched >= 0);
+
+        const batchEditReal = parseToolJson(
+          await client.callTool({
+            name: "xscene_batch_edit",
+            arguments: {
+              scenePath: realCopyXscene,
+              operations: [
+                { op: "create", name: "mcp_v148_probe_marker", position: { x: 12.5, y: 24.5, z: 1.0 }, tags: ["mcp_probe"] },
+              ],
+            },
+          })
+        );
+        assert.equal(batchEditReal.appliedCount, 1);
+        const infoAfter = parseToolJson(await client.callTool({ name: "xscene_get_info", arguments: { scenePath: realCopyXscene } }));
+        assert.equal(infoAfter.totalEntityCount, infoBefore.totalEntityCount + 1);
+        assert.equal(infoAfter.hasTerrain, infoBefore.hasTerrain);
+      }
+      console.log("12. v1.4.8 NMG7/NMG8/NMG9 byte-exact round-trip, FormatProtectionLock & real xscene copy verified");
+    }
+
+    console.log("\nALL 12 END-TO-END VERIFICATION SUITES PASSED!");
   } finally {
     await client.close();
     mock.server.close();

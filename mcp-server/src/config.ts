@@ -2,16 +2,63 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
+export type EditorMcpMode = "offline" | "lean" | "full";
+
 export interface AppConfig {
   bannerlordDir: string | null;
   modulesDir: string | null;
   bridgeUrl: string;
   bridgeTimeoutMs: number;
   backupDir: string;
+  toolMode: EditorMcpMode;
+}
+
+const OFFLINE_EXACT_TOOLS: ReadonlySet<string> = new Set([
+  "search_prefabs",
+  "list_modules",
+  "list_scenes",
+  "editor_get_errors",
+]);
+
+const LEAN_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
+  "mod_read_xml",
+  "mod_write_xml",
+  "live_query_prefabs",
+  "live_console_command",
+  "live_edit_entity_tags",
+  "live_manage_entity_script",
+  "live_set_environment",
+  "live_navmesh_set_walkable",
+]);
+
+export function parseEditorMcpMode(raw?: string): EditorMcpMode {
+  const val = (raw || "lean").trim().toLowerCase();
+  if (val === "offline" || val === "lean" || val === "full") {
+    return val;
+  }
+  return "lean";
+}
+
+export function shouldRegisterTool(mode: EditorMcpMode, toolName: string): boolean {
+  if (mode === "full") {
+    return true;
+  }
+  if (mode === "offline") {
+    return (
+      toolName.startsWith("xscene_") ||
+      toolName.startsWith("navmesh_") ||
+      OFFLINE_EXACT_TOOLS.has(toolName)
+    );
+  }
+  // mode === "lean"
+  return !LEAN_EXCLUDED_TOOLS.has(toolName);
 }
 
 function detectBannerlordDir(): string | null {
-  const envDir = process.env.BANNERLORD_DIR || process.env.BANNERLORD_GAME_DIR;
+  const envDir =
+    process.env.BANNERLORD_DIR ||
+    process.env.BANNERLORD_GAME_DIR ||
+    process.env.BannerlordRoot;
   if (envDir && fs.existsSync(envDir)) {
     return path.resolve(envDir);
   }
@@ -51,6 +98,7 @@ export function loadConfig(): AppConfig {
   const backupDir =
     process.env.BANNERLORD_MCP_BACKUP_DIR ||
     path.join(localAppData, "bannerlord-editor-mcp", "backups");
+  const toolMode = parseEditorMcpMode(process.env.EDITOR_MCP_MODE);
 
   return {
     bannerlordDir,
@@ -58,6 +106,7 @@ export function loadConfig(): AppConfig {
     bridgeUrl,
     bridgeTimeoutMs,
     backupDir,
+    toolMode,
   };
 }
 
@@ -68,8 +117,10 @@ export function resolveSceneFilePath(
   if (opts.scenePath) {
     const resolved = path.resolve(opts.scenePath);
     if (fs.existsSync(resolved) && fs.statSync(resolved).isDirectory()) {
-      const inner = path.join(resolved, "scene.xscene");
-      if (fs.existsSync(inner)) return inner;
+      return path.join(resolved, "scene.xscene");
+    }
+    if (path.basename(resolved).toLowerCase() === "navmesh.bin") {
+      return path.join(path.dirname(resolved), "scene.xscene");
     }
     return resolved;
   }

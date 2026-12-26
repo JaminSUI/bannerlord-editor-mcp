@@ -296,7 +296,7 @@ export function registerAdvancedTools(server: McpServer, config: AppConfig, brid
         },
       });
 
-      const saved = writeNavMeshBin(config, loc.navMeshPath, mesh);
+      const saved = writeNavMeshBin(config, loc.navMeshPath, mesh, { allowFormatUpgrade: true });
       const summary = inspectNavMesh(mesh, loc.navMeshPath);
 
       let reloaded = false;
@@ -408,12 +408,17 @@ export function registerAdvancedTools(server: McpServer, config: AppConfig, brid
 
   server.tool(
     "live_navmesh_set_walkable",
-    "[实时编辑器-寻路即时开关] 不重启不重载，直接通过引擎 API (SetAbilityOfFaceWithIndex / SetAbilityOfFacesWithId) 实时切换当前场景指定区域或 FaceGroup 的能走/不能走状态（适合快速测试路径阻断）。",
+    "[实时编辑器-寻路即时开关] 不重启不重载，直接通过引擎 API (SetAbilityOfFacesWithId) 实时切换当前场景指定 FaceGroup（或独占该组的区域/面索引）的能走/不能走状态（适合快速测试路径阻断；v1.4.8 下部分共享组面需设 allowSharedGroupToggle 或用 navmesh_mark_area）。",
     {
       walkable: z.boolean().describe("true=允许通行，false=禁止通行"),
       faceGroupId: z.number().int().optional().describe("按 FaceGroup ID 批量开关"),
       faceIndices: z.array(z.number().int()).optional().describe("按面索引列表开关"),
       zones: z.array(ZoneSchema).optional().describe("按地面区域（矩形/圆形/多边形）筛选面开关"),
+      allowSharedGroupToggle: z
+        .boolean()
+        .optional()
+        .default(false)
+        .describe("v1.4.8 兼容选项：当选中的面仅占某共享 FaceGroup 的一部分时，是否允许一并切换整个 FaceGroup（默认 false 防误伤全图）"),
     },
     async (args) => jsonResult(await bridge.post("/scene/navmesh/set_walkable", args))
   );

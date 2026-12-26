@@ -23,6 +23,8 @@ namespace BannerlordEditorBridge
         private readonly IDebugManager _inner;
         private readonly object _lock = new object();
         private readonly Queue<CapturedLogEntry> _entries = new Queue<CapturedLogEntry>(512);
+        private readonly HashSet<string> _uniqueWarnings = new HashSet<string>(StringComparer.Ordinal);
+        private readonly HashSet<string> _uniqueAsserts = new HashSet<string>(StringComparer.Ordinal);
         private readonly int _capacity;
         private long _seq;
 
@@ -44,6 +46,15 @@ namespace BannerlordEditorBridge
                 {
                     _entries.Dequeue();
                 }
+                if (source == "Assert" || source == "SilentAssert")
+                {
+                    _uniqueAsserts.Add(message);
+                }
+                else if (string.Equals(severity, "warning", StringComparison.OrdinalIgnoreCase))
+                {
+                    _uniqueWarnings.Add(message);
+                }
+
                 _entries.Enqueue(new CapturedLogEntry
                 {
                     seq = _seq,
@@ -59,6 +70,16 @@ namespace BannerlordEditorBridge
         public long CurrentSeq
         {
             get { lock (_lock) { return _seq; } }
+        }
+
+        public int UniqueWarningCount
+        {
+            get { lock (_lock) { return _uniqueWarnings.Count; } }
+        }
+
+        public int UniqueAssertCount
+        {
+            get { lock (_lock) { return _uniqueAsserts.Count; } }
         }
 
         public List<CapturedLogEntry> GetEntries(long afterSeq = 0, string severityFilter = null, string keyword = null, int limit = 100)

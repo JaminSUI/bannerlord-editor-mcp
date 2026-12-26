@@ -16,13 +16,20 @@ namespace BannerlordEditorBridge
         private SceneBridgeHandlers _handlers;
         private BridgeHttpServer _server;
         private string _logPath;
+        private bool _initialized;
 
         protected override void OnSubModuleLoad()
         {
+            if (!IsEditorEnvironment())
+            {
+                return;
+            }
+
             base.OnSubModuleLoad();
+            _initialized = true;
 
             _logPath = Path.Combine(Path.GetTempPath(), "BannerlordEditorBridge.log");
-            Log("OnSubModuleLoad starting...");
+            Log("OnSubModuleLoad starting (wEditor environment verified)...");
 
             int port = DefaultPort;
             string portEnv = Environment.GetEnvironmentVariable("BANNERLORD_BRIDGE_PORT");
@@ -67,6 +74,7 @@ namespace BannerlordEditorBridge
 
         protected override void OnApplicationTick(float dt)
         {
+            if (!_initialized) return;
             base.OnApplicationTick(dt);
             if (_dispatcher != null && _dispatcher.IsDraining) return;
             _dispatcher?.Drain(32);
@@ -75,6 +83,12 @@ namespace BannerlordEditorBridge
 
         protected override void OnSubModuleUnloaded()
         {
+            if (!_initialized)
+            {
+                base.OnSubModuleUnloaded();
+                return;
+            }
+
             Log("OnSubModuleUnloaded stopping bridge...");
             try
             {
@@ -89,7 +103,54 @@ namespace BannerlordEditorBridge
             _server = null;
             _dispatcher = null;
             _captureManager = null;
+            _initialized = false;
             base.OnSubModuleUnloaded();
+        }
+
+        private static bool IsEditorEnvironment()
+        {
+            bool hasEditorProcessOrDir = false;
+            try
+            {
+                string baseDir = AppDomain.CurrentDomain.BaseDirectory ?? string.Empty;
+                if (baseDir.IndexOf("wEditor", StringComparison.OrdinalIgnoreCase) >= 0)
+                {
+                    hasEditorProcessOrDir = true;
+                }
+                else
+                {
+                    using (System.Diagnostics.Process proc = System.Diagnostics.Process.GetCurrentProcess())
+                    {
+                        string procName = proc.ProcessName ?? string.Empty;
+                        if (procName.IndexOf("wEditor", StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            hasEditorProcessOrDir = true;
+                        }
+                        else if (proc.MainModule != null)
+                        {
+                            string mainFile = proc.MainModule.FileName ?? string.Empty;
+                            if (mainFile.IndexOf("wEditor", StringComparison.OrdinalIgnoreCase) >= 0)
+                            {
+                                hasEditorProcessOrDir = true;
+                            }
+                        }
+                    }
+                }
+            }
+            catch
+            {
+            }
+
+            bool editModeEnabled = false;
+            try
+            {
+                editModeEnabled = MBEditor.EditModeEnabled;
+            }
+            catch
+            {
+            }
+
+            return hasEditorProcessOrDir || editModeEnabled;
         }
 
         private void Log(string message)

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Imaging;
 using System.IO;
 using Path = System.IO.Path;
 using System.Linq;
@@ -481,57 +483,99 @@ namespace BannerlordEditorBridge
                 return BridgeResponse.Fail("No active scene is currently open.", "NO_ACTIVE_SCENE");
 
             bool walkable = body.Value<bool?>("walkable") ?? true;
+            bool allowSharedGroupToggle = body.Value<bool?>("allowSharedGroupToggle") ?? false;
             int updatedCount = 0;
+            var toggledGroups = new List<int>();
+            int skippedSharedGroupFaceCount = 0;
 
             int? faceGroupId = body.Value<int?>("faceGroupId");
             if (faceGroupId.HasValue)
             {
                 updatedCount += scene.SetAbilityOfFacesWithId(faceGroupId.Value, walkable);
+                toggledGroups.Add(faceGroupId.Value);
             }
+
+            int totalFaces = scene.GetNavMeshFaceCount();
+            var targetIndices = new HashSet<int>();
 
             if (body["faceIndices"] is JArray idxArr)
             {
-                int n = idxArr.Count;
-                for (int i = 0; i < n; i++)
+                for (int i = 0; i < idxArr.Count; i++)
                 {
                     int faceIdx = idxArr[i].Value<int>();
-                    bool updateIslands = (i == n - 1);
-                    if (scene.SetAbilityOfFaceWithIndex(faceIdx, walkable, updateIslands))
+                    if (faceIdx >= 0 && faceIdx < totalFaces)
                     {
-                        updatedCount++;
+                        targetIndices.Add(faceIdx);
                     }
                 }
             }
 
             if (body["zones"] is JArray zonesArr && zonesArr.Count > 0)
             {
-                int faceCount = scene.GetNavMeshFaceCount();
-                var matchedIndices = new List<int>();
-                for (int i = 0; i < faceCount; i++)
+                for (int i = 0; i < totalFaces; i++)
                 {
                     Vec3 center = Vec3.Zero;
                     scene.GetNavMeshCenterPosition(i, ref center);
                     if (PointMatchesAnyZone(center.x, center.y, zonesArr))
                     {
-                        matchedIndices.Add(i);
-                    }
-                }
-                for (int k = 0; k < matchedIndices.Count; k++)
-                {
-                    bool updateIslands = (k == matchedIndices.Count - 1);
-                    if (scene.SetAbilityOfFaceWithIndex(matchedIndices[k], walkable, updateIslands))
-                    {
-                        updatedCount++;
+                        targetIndices.Add(i);
                     }
                 }
             }
+
+            if (targetIndices.Count > 0 && totalFaces > 0)
+            {
+                PathFaceRecord[] records = new PathFaceRecord[totalFaces];
+                scene.GetAllNavmeshFaceRecords(records);
+
+                var groupTotals = new Dictionary<int, int>();
+                for (int i = 0; i < records.Length; i++)
+                {
+                    int gid = records[i].FaceGroupIndex;
+                    groupTotals[gid] = groupTotals.TryGetValue(gid, out int c) ? c + 1 : 1;
+                }
+
+                var groupMatched = new Dictionary<int, int>();
+                foreach (int fi in targetIndices)
+                {
+                    int gid = records[fi].FaceGroupIndex;
+                    groupMatched[gid] = groupMatched.TryGetValue(gid, out int c) ? c + 1 : 1;
+                }
+
+                foreach (KeyValuePair<int, int> kv in groupMatched)
+                {
+                    int gid = kv.Key;
+                    int matchedInGroup = kv.Value;
+                    if (toggledGroups.Contains(gid)) continue;
+
+                    int totalInGroup = groupTotals.TryGetValue(gid, out int tot) ? tot : matchedInGroup;
+                    if (matchedInGroup >= totalInGroup || allowSharedGroupToggle)
+                    {
+                        updatedCount += scene.SetAbilityOfFacesWithId(gid, walkable);
+                        toggledGroups.Add(gid);
+                    }
+                    else
+                    {
+                        skippedSharedGroupFaceCount += matchedInGroup;
+                    }
+                }
+            }
+
+            string compatNote = skippedSharedGroupFaceCount > 0
+                ? "Bannerlord v1.4.8 IScene supports group-level SetAbilityOfFacesWithId only (SetAbilityOfFaceWithIndex is unavailable). " +
+                  skippedSharedGroupFaceCount + " matched face(s) belong to shared FaceGroups and were not toggled to avoid disabling the entire group. " +
+                  "Use navmesh_mark_area (unwalkableMode='set_group' or 'cutout') + live_reload_scene, or pass allowSharedGroupToggle=true."
+                : null;
 
             return BridgeResponse.Success(new
             {
                 sceneName = scene.GetName(),
                 walkable = walkable,
                 updatedFaceCount = updatedCount,
-                totalFaceCount = scene.GetNavMeshFaceCount()
+                totalFaceCount = totalFaces,
+                toggledFaceGroups = toggledGroups,
+                skippedSharedGroupFaceCount = skippedSharedGroupFaceCount,
+                note = compatNote
             });
         }
 
@@ -837,7 +881,7 @@ namespace BannerlordEditorBridge
                 Thread.Sleep(250);
                 _dispatcher.Invoke(() =>
                 {
-                    Utilities.TakeScreenshotAsPng(outputPath);
+                    Utilities.TakeScreenshot(outputPath);
                     return true;
                 });
 
@@ -845,6 +889,11 @@ namespace BannerlordEditorBridge
                 while (sw.ElapsedMilliseconds < 4000 && !File.Exists(outputPath))
                 {
                     Thread.Sleep(100);
+                }
+
+                if (File.Exists(outputPath))
+                {
+                    EnsurePngFormatOnDisk(outputPath);
                 }
 
                 long fSize = File.Exists(outputPath) ? new FileInfo(outputPath).Length : 0;
@@ -858,7 +907,7 @@ namespace BannerlordEditorBridge
                     fileSizeBytes = fSize,
                     cameraPosition = Vec3Dto.FromVec3(prep.CamPos),
                     lookAt = Vec3Dto.FromVec3(prep.LookAt),
-                    error = fSize > 0 ? null : "TakeScreenshotAsPng did not create file within 4000ms."
+                    error = fSize > 0 ? null : "Utilities.TakeScreenshot did not create file within 4000ms."
                 });
             }
 
@@ -916,8 +965,8 @@ namespace BannerlordEditorBridge
             return BridgeResponse.Success(new
             {
                 processId = pid,
-                uniqueWarningCount = SafeInt(() => Utilities.GetUniqueWarningCount(), -1),
-                uniqueAssertCount = SafeInt(() => Utilities.GetUniqueAssertCount(), -1),
+                uniqueWarningCount = _debugManager != null ? _debugManager.UniqueWarningCount : -1,
+                uniqueAssertCount = _debugManager != null ? _debugManager.UniqueAssertCount : -1,
                 latestSeq = latestSeq,
                 managedEntries = managedEntries,
                 rglLogPath = Path.Combine(logsDir, "rgl_log_" + pid + ".txt"),
@@ -952,8 +1001,8 @@ namespace BannerlordEditorBridge
             return BridgeResponse.Success(new
             {
                 sceneName = sceneName,
-                uniqueWarningCount = SafeInt(() => Utilities.GetUniqueWarningCount(), -1),
-                uniqueAssertCount = SafeInt(() => Utilities.GetUniqueAssertCount(), -1),
+                uniqueWarningCount = _debugManager != null ? _debugManager.UniqueWarningCount : -1,
+                uniqueAssertCount = _debugManager != null ? _debugManager.UniqueAssertCount : -1,
                 checkResourcesError = checkResourcesErr,
                 checkProblemsError = checkProblemsErr,
                 newManagedLogs = newManagedLogs,
@@ -1096,9 +1145,29 @@ namespace BannerlordEditorBridge
             return Path.Combine(pathOrDir, "scene.xscene");
         }
 
-        private static int SafeInt(Func<int> fn, int fallback)
+        private static void EnsurePngFormatOnDisk(string filePath)
         {
-            try { return fn(); } catch { return fallback; }
+            try
+            {
+                byte[] raw = File.ReadAllBytes(filePath);
+                if (raw.Length < 8) return;
+                // Already PNG (\x89PNG\r\n\x1a\n)
+                if (raw[0] == 0x89 && raw[1] == 0x50 && raw[2] == 0x4E && raw[3] == 0x47)
+                {
+                    return;
+                }
+                using (var ms = new MemoryStream(raw))
+                using (Image img = Image.FromStream(ms))
+                {
+                    string tmp = filePath + ".tmp_png";
+                    img.Save(tmp, ImageFormat.Png);
+                    File.Delete(filePath);
+                    File.Move(tmp, filePath);
+                }
+            }
+            catch
+            {
+            }
         }
 
         private static uint SafeUInt(Func<uint> fn, uint fallback)

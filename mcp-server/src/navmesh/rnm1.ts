@@ -29,8 +29,16 @@ export interface NavFace {
   extraFlag: number; // uint8 (0 = normal)
 }
 
+export type NavMeshMagic = "NMG7" | "NMG8" | "NMG9";
+
+export const SUPPORTED_NAVMESH_MAGICS: ReadonlySet<string> = new Set([
+  "NMG7",
+  "NMG8",
+  "NMG9",
+]);
+
 export interface NavMeshData {
-  magic: "NMG9";
+  magic: NavMeshMagic;
   vertices: NavVertex[];
   edges: NavEdge[];
   faces: NavFace[];
@@ -215,6 +223,41 @@ export function defaultNmg9Tail(): Buffer {
   return tail;
 }
 
+export function sniffNavMeshFormat(filePath: string): {
+  wrapperMagic: string;
+  payloadMagic: string;
+  uncompressedSize: number;
+  supported: boolean;
+} {
+  const buf = fs.readFileSync(filePath);
+  if (buf.length < 52) {
+    return {
+      wrapperMagic: buf.toString("ascii", 0, Math.min(4, buf.length)),
+      payloadMagic: "TOO_SMALL",
+      uncompressedSize: 0,
+      supported: false,
+    };
+  }
+  const wrapperMagic = buf.toString("ascii", 0, 4);
+  if (wrapperMagic !== "RNM1") {
+    return {
+      wrapperMagic,
+      payloadMagic: "UNWRAPPED",
+      uncompressedSize: 0,
+      supported: false,
+    };
+  }
+  const uncompressedSize = Number(buf.readBigUInt64LE(16));
+  const raw = lz4DecompressBlock(buf, 48, uncompressedSize);
+  const payloadMagic = raw.toString("ascii", 0, 4);
+  return {
+    wrapperMagic,
+    payloadMagic,
+    uncompressedSize,
+    supported: SUPPORTED_NAVMESH_MAGICS.has(payloadMagic),
+  };
+}
+
 export function readNavMeshBin(filePath: string): NavMeshData {
   if (!fs.existsSync(filePath)) {
     throw new Error(`navmesh.bin not found: ${filePath}`);
@@ -226,18 +269,21 @@ export function readNavMeshBin(filePath: string): NavMeshData {
 
   const wrapperMagic = buf.toString("ascii", 0, 4);
   if (wrapperMagic !== "RNM1") {
-    throw new Error(`Unsupported navmesh.bin wrapper magic '${wrapperMagic}' (expected 'RNM1')`);
+    throw new Error(`[FormatProtectionLock] Unsupported navmesh.bin wrapper magic '${wrapperMagic}' (expected 'RNM1')`);
   }
 
   const uncompressedSize = Number(buf.readBigUInt64LE(16));
   const raw = lz4DecompressBlock(buf, 48, uncompressedSize);
 
   const nmgMagic = raw.toString("ascii", 0, 4);
-  if (nmgMagic !== "NMG9") {
+  if (!SUPPORTED_NAVMESH_MAGICS.has(nmgMagic)) {
     throw new Error(
-      `Unsupported navmesh payload format '${nmgMagic}'. Only NMG9 (Bannerlord v1.2+ / v1.5.7) is supported for editing.`
+      `[FormatProtectionLock] Unsupported navmesh payload format '${nmgMagic}'. Only NMG7, NMG8, and NMG9 (Bannerlord v1.4.8+) are supported.`
     );
   }
+  const magic = nmgMagic as NavMeshMagic;
+  const hasEdgeFlags = magic === "NMG9";
+  const hasExtraFlag = magic !== "NMG7";
 
   let p = 4;
   const numVerts = raw.readInt32LE(p);
@@ -262,9 +308,9 @@ export function readNavMeshBin(filePath: string): NavMeshData {
       v1: raw.readInt32LE(p + 8),
       f1: raw.readInt32LE(p + 12),
       f2: raw.readInt32LE(p + 16),
-      flags: raw.readInt32LE(p + 20),
+      flags: hasEdgeFlags ? raw.readInt32LE(p + 20) : 0,
     };
-    p += 24;
+    p += hasEdgeFlags ? 24 : 20;
   }
 
   const numFaces = raw.readInt32LE(p);
@@ -274,7 +320,7 @@ export function readNavMeshBin(filePath: string): NavMeshData {
     const n = raw.readInt32LE(p);
     p += 4;
     if (n < 3 || n > 128) {
-      throw new Error(`Invalid vertex count (${n}) in NMG9 face ${i}`);
+      throw new Error(`Invalid vertex count (${n}) in ${magic} face ${i}`);
     }
     const verts: number[] = new Array(n);
     for (let k = 0; k < n; k++) {
@@ -291,8 +337,8 @@ export function readNavMeshBin(filePath: string): NavMeshData {
     const fieldB = raw.readInt32LE(p + 8);
     const costRaw = raw.readInt32LE(p + 12);
     const levelMask = raw.readInt32LE(p + 16);
-    const extraFlag = raw.readUInt8(p + 20);
-    p += 21;
+    const extraFlag = hasExtraFlag ? raw.readUInt8(p + 20) : 0;
+    p += hasExtraFlag ? 21 : 20;
 
     faces[i] = {
       verts,
@@ -309,7 +355,7 @@ export function readNavMeshBin(filePath: string): NavMeshData {
   const tail = p < raw.length ? Buffer.from(raw.subarray(p)) : defaultNmg9Tail();
 
   return {
-    magic: "NMG9",
+    magic,
     vertices,
     edges,
     faces,
@@ -318,23 +364,30 @@ export function readNavMeshBin(filePath: string): NavMeshData {
 }
 
 export function serializeNavMeshBin(mesh: NavMeshData): Buffer {
+  if (!SUPPORTED_NAVMESH_MAGICS.has(mesh.magic)) {
+    throw new Error(`[FormatProtectionLock] Cannot serialize unsupported navmesh magic '${String(mesh.magic)}'`);
+  }
+  const hasEdgeFlags = mesh.magic === "NMG9";
+  const hasExtraFlag = mesh.magic !== "NMG7";
+  const edgeSize = hasEdgeFlags ? 24 : 20;
+  const faceExtraSize = hasExtraFlag ? 21 : 20;
   const tail = mesh.tail && mesh.tail.length >= 260 ? mesh.tail : defaultNmg9Tail();
 
   let faceBytes = 4;
   for (const f of mesh.faces) {
-    faceBytes += 4 + f.verts.length * 8 + 21;
+    faceBytes += 4 + f.verts.length * 8 + faceExtraSize;
   }
 
   const totalUncomp =
-    4 + // NMG9
+    4 + // NMG7 / NMG8 / NMG9
     4 + mesh.vertices.length * 12 +
-    4 + mesh.edges.length * 24 +
+    4 + mesh.edges.length * edgeSize +
     faceBytes +
     tail.length;
 
   const raw = Buffer.alloc(totalUncomp);
   let p = 0;
-  raw.write("NMG9", p, "ascii");
+  raw.write(mesh.magic, p, "ascii");
   p += 4;
 
   raw.writeInt32LE(mesh.vertices.length, p);
@@ -354,8 +407,10 @@ export function serializeNavMeshBin(mesh: NavMeshData): Buffer {
     raw.writeInt32LE(e.v1, p + 8);
     raw.writeInt32LE(e.f1, p + 12);
     raw.writeInt32LE(e.f2, p + 16);
-    raw.writeInt32LE(e.flags, p + 20);
-    p += 24;
+    if (hasEdgeFlags) {
+      raw.writeInt32LE(e.flags, p + 20);
+    }
+    p += edgeSize;
   }
 
   raw.writeInt32LE(mesh.faces.length, p);
@@ -376,8 +431,10 @@ export function serializeNavMeshBin(mesh: NavMeshData): Buffer {
     raw.writeInt32LE(f.fieldB, p + 8);
     raw.writeInt32LE(f.costRaw, p + 12);
     raw.writeInt32LE(f.levelMask, p + 16);
-    raw.writeUInt8(f.extraFlag & 0xff, p + 20);
-    p += 21;
+    if (hasExtraFlag) {
+      raw.writeUInt8(f.extraFlag & 0xff, p + 20);
+    }
+    p += faceExtraSize;
   }
 
   tail.copy(raw, p);
@@ -400,12 +457,24 @@ export function serializeNavMeshBin(mesh: NavMeshData): Buffer {
 export function writeNavMeshBin(
   config: AppConfig,
   filePath: string,
-  mesh: NavMeshData
-): { filePath: string; backupPath: string | null; fileSizeBytes: number; vertexCount: number; edgeCount: number; faceCount: number } {
+  mesh: NavMeshData,
+  opts?: { allowFormatUpgrade?: boolean }
+): { filePath: string; backupPath: string | null; fileSizeBytes: number; format: NavMeshMagic; vertexCount: number; edgeCount: number; faceCount: number } {
   const dir = path.dirname(filePath);
   fs.mkdirSync(dir, { recursive: true });
   let backupPath: string | null = null;
   if (fs.existsSync(filePath)) {
+    const existingFmt = sniffNavMeshFormat(filePath);
+    if (!existingFmt.supported) {
+      throw new Error(
+        `[FormatProtectionLock] Refusing to overwrite existing navmesh.bin (${existingFmt.wrapperMagic}/${existingFmt.payloadMagic}) with ${mesh.magic} to prevent engine load crash.`
+      );
+    }
+    if (!opts?.allowFormatUpgrade && existingFmt.payloadMagic !== mesh.magic) {
+      throw new Error(
+        `[FormatProtectionLock] Refusing to mutate existing ${existingFmt.payloadMagic} navmesh.bin header into ${mesh.magic} without allowFormatUpgrade=true.`
+      );
+    }
     backupPath = createBackupCopy(config, filePath);
   }
 
@@ -418,6 +487,7 @@ export function writeNavMeshBin(
     filePath,
     backupPath,
     fileSizeBytes: bin.length,
+    format: mesh.magic,
     vertexCount: mesh.vertices.length,
     edgeCount: mesh.edges.length,
     faceCount: mesh.faces.length,
@@ -526,7 +596,8 @@ export function rebuildTopology(
     levelMask?: number;
     extraFlag?: number;
   }>,
-  tail?: Buffer
+  tail?: Buffer,
+  magic: NavMeshMagic = "NMG9"
 ): NavMeshData {
   // Compact used vertices
   const oldToNew = new Map<number, number>();
@@ -579,7 +650,7 @@ export function rebuildTopology(
   }
 
   return {
-    magic: "NMG9",
+    magic,
     vertices: newVerts,
     edges: newEdges,
     faces: newFaces,
@@ -789,7 +860,7 @@ export function markNavMeshAreas(
         return f;
       });
       return {
-        mesh: rebuildTopology(mesh.vertices, nextFaces, mesh.tail),
+        mesh: rebuildTopology(mesh.vertices, nextFaces, mesh.tail, mesh.magic),
         removedFaces: 0,
         addedFaces: 0,
         modifiedFaces: modified,
@@ -808,7 +879,7 @@ export function markNavMeshAreas(
       }
     }
     return {
-      mesh: rebuildTopology(mesh.vertices, kept, mesh.tail),
+      mesh: rebuildTopology(mesh.vertices, kept, mesh.tail, mesh.magic),
       removedFaces: removed,
       addedFaces: 0,
       modifiedFaces: 0,
@@ -941,7 +1012,7 @@ export function markNavMeshAreas(
   }
 
   return {
-    mesh: rebuildTopology(vertices, faces, mesh.tail),
+    mesh: rebuildTopology(vertices, faces, mesh.tail, mesh.magic),
     removedFaces: 0,
     addedFaces: added,
     modifiedFaces: modified,

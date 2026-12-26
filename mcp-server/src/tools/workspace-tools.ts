@@ -20,6 +20,7 @@ export function registerWorkspaceTools(server: McpServer, config: AppConfig, bri
       const health = await bridge.checkHealth();
       return jsonResult({
         mode: health.connected ? "live+offline" : "offline-only",
+        toolMode: config.toolMode,
         bridgeUrl: config.bridgeUrl,
         bridgeConnected: health.connected,
         bridgeHealth: health.health ?? null,

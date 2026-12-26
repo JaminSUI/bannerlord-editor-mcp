@@ -1,8 +1,8 @@
 # 骑砍2编辑器 MCP（Bannerlord Editor MCP v1.1.0）
 
-专为《骑马与砍杀2：霸主》（Mount & Blade II: Bannerlord v1.5.7）官方 **Modding Kit 场景编辑器** 与 **Mod / `scene.xscene` / `navmesh.bin`** 设计的 **双模式 MCP Server（共 38 个工具）**，开箱即接入 **Claude Code** 与 **Claude Desktop**。
+专为《骑马与砍杀2：霸主》（Mount & Blade II: Bannerlord v1.4.8 / v1.5.7 Modding Kit compatibility）官方 **Modding Kit 场景编辑器（`Win64_Shipping_wEditor`）** 与 **Mod / `scene.xscene` / `navmesh.bin`** 设计的 **双模式 MCP Server（共 38 个工具，支持 `EDITOR_MCP_MODE` 按需省流裁剪）**，开箱即接入 **Claude Code**、**Claude Desktop** 及标准 MCP 客户端。
 
-A **dual-mode MCP server (38 tools)** for the official **Modding Kit scene editor** of Mount & Blade II: Bannerlord v1.5.7, and for **mod files, `scene.xscene` and `navmesh.bin`**. It connects to **Claude Code** and **Claude Desktop**.
+A **dual-mode MCP server (up to 38 tools, with `EDITOR_MCP_MODE` context-saving profiles)** for the official **Modding Kit scene editor (`Win64_Shipping_wEditor`)** of Mount & Blade II: Bannerlord (v1.4.8 & v1.5.7 compatibility), and for **mod files, `scene.xscene` and `navmesh.bin`**.
 
 ## 核心架构 / Architecture
 
@@ -17,7 +17,7 @@ Claude Code / Claude Desktop
    │                                                 ├── CapturingDebugManager (实时拦截编辑器 Error/Warning/Assert)
    │                                                 └── TaleWorlds.MountAndBlade.MBEditor / Scene / GameEntity / Utilities
    └── 离线引擎 (xscene_* / navmesh_* / asset_* / editor_get_errors)
-        ├── 原生 RNM1 + LZ4 + NMG9 navmesh.bin 读写 / 生成 / 挖空与补面 / A* 连通检测引擎
+        ├── 原生 RNM1 + LZ4 + NMG7/NMG8/NMG9 navmesh.bin 读写 / 生成 / 挖空与补面 / A* 连通检测引擎（含格式保护锁）
         ├── 无损 DOM 级 scene.xscene 读写与原子批量编辑（写入前自动备份）
         └── 原生 rgl_log_<PID>.txt 去噪解析 + FBX AssetSources 导入与 .tpac 校验
 ```
@@ -33,7 +33,7 @@ Claude Code / Claude Desktop
    │                                                 ├── CapturingDebugManager (captures editor errors/warnings/asserts)
    │                                                 └── TaleWorlds.MountAndBlade.MBEditor / Scene / GameEntity / Utilities
    └── Offline engine (xscene_* / navmesh_* / asset_* / editor_get_errors)
-        ├── Native RNM1 + LZ4 + NMG9 navmesh.bin: read, write, generate, cut, fill, A* path checks
+        ├── Native RNM1 + LZ4 + NMG7/NMG8/NMG9 navmesh.bin: read, write, generate, cut, fill, A* path checks
         ├── Lossless DOM-level scene.xscene editing with atomic batches (automatic backup before writing)
         └── rgl_log_<PID>.txt parsing with noise filtering + FBX AssetSources import and .tpac checks
 ```
@@ -48,7 +48,7 @@ Claude Code / Claude Desktop
 | `navmesh_generate` | 生成符合骑砍2原生 `RNM1/NMG9` 二进制格式的 `navmesh.bin`；支持白名单 `walkableZones`、黑名单 `unwalkableZones`（矩形/圆形/多边形）、陡坡过滤 `maxSlopeDegrees`；编辑器在线时自动批量采样真实地形与建筑碰撞高度；保存前自动备份，并可选自动重载编辑器<br>Generates a `navmesh.bin` in Bannerlord's native `RNM1/NMG9` binary format. Supports `walkableZones` (allow list), `unwalkableZones` (block list; rectangle, circle or polygon) and slope filtering with `maxSlopeDegrees`. When the editor is online it samples real terrain and building collision heights in batches. Backs up before saving and can reload the editor automatically. |
 | `navmesh_mark_area` | 在现有 `navmesh.bin` 上对任意区域标 **「不能走」**（`walkable: false`，支持 `cutout` 挖空或 `set_group` 隔离）或标 **「能走」**（`walkable: true`，自动补面并与周边网格顶点缝合连通），保存后即可查连通<br>Marks any area of an existing `navmesh.bin` as **not walkable** (`walkable: false`, by `cutout` or by isolating it with `set_group`) or **walkable** (`walkable: true`, which fills in faces and stitches them to the surrounding vertices). Connectivity can be checked as soon as it is saved. |
 | `navmesh_check_path` | 检查两点之间（或批量多组起终点 `pairs`）通不通，返回路径长度、路径点、孤岛 ID 及不通原因；既支持直接检测已保存的 `navmesh.bin`，也支持调用运行中编辑器的原生 `DoesPathExistBetweenPositions` / `GetPathBetweenAIFaces`<br>Checks whether two points, or a batch of `pairs`, are connected. Returns path length, waypoints, island IDs and the reason when there is no path. Works on a saved `navmesh.bin` or through the running editor's native `DoesPathExistBetweenPositions` / `GetPathBetweenAIFaces`. |
-| `live_navmesh_set_walkable` | 无需重载，直接调用 `SetAbilityOfFaceWithIndex` / `SetAbilityOfFacesWithId` 实时开关区域通行状态<br>Turns an area's walkability on or off live through `SetAbilityOfFaceWithIndex` / `SetAbilityOfFacesWithId`, with no reload. |
+| `live_navmesh_set_walkable` | 无需重载，调用 `SetAbilityOfFacesWithId` 实时开关 FaceGroup 或独占区域通行状态（v1.4.8 原生支持按组切换）<br>Turns FaceGroup walkability on or off live through `SetAbilityOfFacesWithId`, with no reload. |
 | `navmesh_inspect` | 检查 `navmesh.bin` 或实时场景的顶点/边/面数、包围盒、FaceGroup 与孤岛分布<br>Reports vertex, edge and face counts, bounding box, FaceGroups and islands for a `navmesh.bin` or the live scene. |
 
 ### 2. 打开、保存、重载场景（无需点文件窗口） / Open, save and reload scenes (no file dialogs)
@@ -102,19 +102,19 @@ npm.cmd run build
 
 1. **Claude Code**：把 `configs/claude-code-mcp.example.json` 里的路径改成你自己的，合并到 `%USERPROFILE%\.claude.json` 的 `mcpServers`，然后新开 Claude Code 会话。
 2. **Claude Desktop**：把 `configs/claude-desktop-config.example.json` 里的路径改成你自己的，合并到 `%APPDATA%\Claude\claude_desktop_config.json` 后重启。
-3. **启用编辑器实时联调**：
-   - 运行 `bridge\build.ps1`，编译桥接模块并部署到游戏的 `Modules\BannerlordEditorBridge\`。脚本会自动查找游戏目录，也可以用 `-BannerlordDir` 或环境变量 `BANNERLORD_DIR` 指定。
+3. **启用编辑器实时联调（纯 `Win64_Shipping_wEditor` 隔离）**：
+   - 运行 `bridge\build.ps1`，使用 `dotnet build -c Release`（零 NuGet 依赖）将桥接模块打包输出到 `dist\BannerlordEditorBridge\bin\Win64_Shipping_wEditor\`（若需一键装入游戏 `Modules\BannerlordEditorBridge\bin\Win64_Shipping_wEditor\`，可显式追加 `-DeployToEditor`；桥接层绝不污染 `Win64_Shipping_Client`，且 `SubModule.OnSubModuleLoad` 首行带编辑器环境硬守卫）。
    - 在 Steam 启动 **Mount & Blade II: Bannerlord - Modding Kit** 时勾选 **Bannerlord Editor MCP Bridge**（位于 `Native` 之后），打开任意场景即可连通（日志位于 `%TEMP%\BannerlordEditorBridge.log`）。
-   - 即使不打开编辑器，离线寻路网格（`navmesh_*`）、离线场景（`xscene_*`）、Prefab 搜索与历史日志读取均可直接使用。
+   - 可通过环境变量 `EDITOR_MCP_MODE` 控制注册工具规模：`lean`（推荐默认，30 个高频实时+离线核心工具，剔除 `mod_read_xml` / `mod_write_xml` 等低频工具省上下文）、`offline`（15 个纯离线工具）、`full`（全部 38 个工具）。
 
 English:
 
 1. **Claude Code**: edit the paths in `configs/claude-code-mcp.example.json`, merge it into `mcpServers` in `%USERPROFILE%\.claude.json`, then start a new Claude Code session.
 2. **Claude Desktop**: edit the paths in `configs/claude-desktop-config.example.json`, merge it into `%APPDATA%\Claude\claude_desktop_config.json`, then restart the app.
-3. **Enable live mode**:
-   - Run `bridge\build.ps1` to compile the bridge module and deploy it to the game's `Modules\BannerlordEditorBridge\`. The script looks for the game folder automatically; you can also set it with `-BannerlordDir` or the `BANNERLORD_DIR` environment variable.
-   - Launch **Mount & Blade II: Bannerlord - Modding Kit** from Steam with **Bannerlord Editor MCP Bridge** ticked (after `Native`), then open any scene to connect. The log is at `%TEMP%\BannerlordEditorBridge.log`.
-   - Without the editor, offline navmesh tools (`navmesh_*`), offline scene tools (`xscene_*`), prefab search and past logs still work.
+3. **Enable live mode (`Win64_Shipping_wEditor` isolated)**:
+   - Run `bridge\build.ps1` to build `dist\BannerlordEditorBridge\bin\Win64_Shipping_wEditor\BannerlordEditorBridge.dll` via `dotnet build -c Release` (pass `-DeployToEditor` to copy directly into `Modules\BannerlordEditorBridge\bin\Win64_Shipping_wEditor\`; it never touches `Win64_Shipping_Client` and exits immediately if loaded outside the editor).
+   - Launch **Mount & Blade II: Bannerlord - Modding Kit** from Steam with **Bannerlord Editor MCP Bridge** ticked (after `Native`), then open any scene to connect.
+   - Set `EDITOR_MCP_MODE` to `lean` (default, 30 high-frequency tools), `offline` (15 offline tools), or `full` (all 38 tools).
 
 ## 重新构建与测试 / Rebuild and test
 
